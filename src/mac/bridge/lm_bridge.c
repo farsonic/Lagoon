@@ -734,6 +734,20 @@ static void cleanup_atalk(void)
 	old_self = -1;
 }
 
+/* The server's block (its 768 KB pool, the request rings and its thread's stack), about 800 KB, must be one
+   piece of the application heap. Asked for at Put on Desktop it often was not to be had: by then the window,
+   MUI and Riptide's client had cut the 2 MB partition into smaller pieces, and the owner saw "Video: out of
+   memory" (24 November 2026). So it is taken at launch, before anything else, and kept. 0, or LN_ENOMEM. */
+int lm_bridge_reserve(void)
+{
+	if (!br)
+		br = mm_alloc(sizeof *br);
+	if (!br)
+		LN_LOG(0, "bridge: %lu KB could not be reserved at launch: Put on Desktop will need more memory (Get Info)",
+		       (unsigned long)(sizeof *br >> 10));
+	return br ? LN_OK : LN_ENOMEM;
+}
+
 int lm_bridge_start(const char *u, const LnCreds *cr, const char *name)
 {
 	unsigned char pb[PB_SIZE];
@@ -778,8 +792,10 @@ int lm_bridge_start(const char *u, const LnCreds *cr, const char *name)
 	LN_LOG(1, "bridge: the server is %u.%u:%u, its name on the multinode %u.%u", user_node.net, user_node.node,
 	       sock, vnode.net, vnode.node);
 	if (!br)
-		br = mm_alloc(sizeof *br);
+		br = mm_alloc(sizeof *br);               /* normally reserved at launch (lm_bridge_reserve) */
 	if (!br || lm_pool_init(br->pool, sizeof br->pool) != LN_OK) {
+		LN_LOG(0, "bridge: no room for the server's %lu KB in one piece (give Lagoon more memory in Get Info)",
+		       (unsigned long)(sizeof *br >> 10));
 		cleanup_atalk();
 		return LN_ENOMEM;
 	}
@@ -894,11 +910,8 @@ void lm_bridge_stop(void)
 		cleanup_atalk();
 		if (!was_alive)
 			ln_net_thread_detach();          /* else the thread's client is in a wait: left */
-		if (!was_alive) {
-			/* the thread finished: its memory can go */
-			mm_free(br);
-			br = NULL;
-		}
+		/* the thread finished: its block is kept for the next Put on Desktop (reserved at launch: freeing it
+		   would let the heap fragment it again); a thread stuck in a wait keeps it too */
 		/* else it is stuck in a wait: its memory stays (the application's heap goes with it) */
 	}
 	srv = NULL;

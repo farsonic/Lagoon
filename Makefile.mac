@@ -87,7 +87,7 @@ $(B)/Lagoon.elf: $(RT_OBJ) $(LN_OBJ) $(R)/src/mac/app/app.ld
 	$(LD) -T $(R)/src/mac/app/app.ld --emit-relocs --gc-sections --no-warn-rwx-segments -z noexecstack -o $@ \
 	      $(RT_OBJ) $(LN_OBJ) $(LIBGCC) -Map $(B)/Lagoon.map
 $(B)/Lagoon.bin: $(B)/Lagoon.elf $(R)/tools/elf2app.py
-	$(PYTHON) $(R)/tools/elf2app.py $< --name Lagoon --creator LAGN --size 2048 -o $@
+	$(PYTHON) $(R)/tools/elf2app.py $< --name Lagoon --creator LAGN --size 3072 -o $@
 
 # Lagoon EtherTalk: an AppleTalk connection file ('adev' and 'atlk', src/mac/ethertalk; docs/mac.md)
 ET_CFLAGS := -m68020 -O2 -std=gnu99 -ffreestanding -fno-builtin -fno-pic -fno-pie -ffixed-a5 -msoft-float \

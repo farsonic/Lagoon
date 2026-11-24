@@ -54,6 +54,7 @@ int main(void)
 	short *sb;
 	int rc;
 	__asm__ volatile("move.l %%a5,%0" : "=r"(a5));
+	(void)lm_bridge_reserve();                       /* first: the server's ~800 KB in one piece (Put on Desktop) */
 	mm_gfx_lib_init();
 	mm_classes_init();
 	sb = (short *)((char *)*(void **)a5 - 116);       /* QuickDraw's screenBits.bounds */

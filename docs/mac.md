@@ -236,7 +236,7 @@ thread waits, and every AppleTalk completion (and the multinode's receive routin
 
 What running at interrupt time rules out, and how it is kept out:
 - the Memory Manager: the thread's `ln_alloc` comes from a 768 KB pool taken at start
-  (`sys_mac.c`, `lm_pool.c`; Lagoon's partition is now 2 MB);
+  (`sys_mac.c`, `lm_pool.c`; Lagoon's partition is now 3 MB, and the server's block is taken at launch, 24 November 2026);
 - the Toolbox: the host name and the time zone are looked up by the application first;
 - Riptide's core is one program's at a time (riptide `os_mac.c`, `mac_core_enter` is a flag, not
   a lock): calls from the application count in `lm_app_core` (`net_mac.c`), the deferred task

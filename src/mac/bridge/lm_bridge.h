@@ -23,6 +23,7 @@
 enum { LMB_OFF = 0, LMB_STARTING = 1, LMB_SERVING = 2, LMB_STOPPING = 3, LMB_FAILED = 4 };
 /* offer the share at url (with these credentials) under name; returns at once, LN_OK or an error
  * (AppleTalk is off: LN_ENONET). The thread then connects and registers the name. */
+int  lm_bridge_reserve(void);                  /* at launch: the server's block, before the heap is cut up */
 int  lm_bridge_start(const char *url, const LnCreds *cr, const char *name);
 /* LMB_*; with LMB_FAILED, *err is the Lagoon error or *oserr the AppleTalk one */
 int  lm_bridge_state(int *err, int *oserr);
