@@ -70,16 +70,97 @@ AfpsServer *afps_new(const AfpsConfig *cfg, const LnOps *ops, LnFs *fs, const As
 	AfpsServer *s = ln_alloc(sizeof *s);
 	if (!s)
 		return NULL;
+	memset(s, 0, sizeof *s);
 	s->cfg = *cfg;
-	s->ops = ops;
-	s->fs = fs;
 	s->t = *t;
 	s->next_sid = 1;
-	if (afps_names_init(&s->names) != LN_OK) {
+	if (ops && afps_add_volume(s, cfg->volume, cfg->readonly, ops, fs) <= 0) {
 		ln_free(s);
 		return NULL;
 	}
 	return s;
+}
+
+int afps_add_volume(AfpsServer *s, const char *name, int readonly, const LnOps *ops, LnFs *fs)
+{
+	AfpsVol *v;
+	size_t n = strlen(name);
+	int i, slot = -1;
+	if (!n || n > 27 || !ops || !fs)
+		return LN_EINVAL;
+	if (afps_find_volume(s, name))
+		return LN_EEXIST;
+	for (i = 0; i < AFPS_MAXVOL && slot < 0; i++)
+		if (!s->vol[i])
+			slot = i;
+	if (slot < 0)
+		return LN_ENOSPC;
+	v = ln_alloc(sizeof *v);
+	if (!v)
+		return LN_ENOMEM;
+	memset(v, 0, sizeof *v);
+	if (afps_names_init(&v->names) != LN_OK) {
+		ln_free(v);
+		return LN_ENOMEM;
+	}
+	v->id = (u16)(slot + 1);
+	memcpy(v->name, name, n + 1);
+	v->readonly = readonly;
+	v->ops = ops;
+	v->fs = fs;
+	/* a share the server will not let us write (a Windows share whose permission is "Read", a
+	 * read-only Samba share: SMB's maximal access) is a read-only volume to the Mac too, whatever
+	 * lagoon.conf says, so that the Finder sees a locked disk and copies from it without trying
+	 * to write there */
+	if (!readonly && ops->statfs) {
+		LnStatFs sf;
+		memset(&sf, 0, sizeof sf);
+		if (ops->statfs(fs, &sf) == LN_OK && sf.readonly)
+			v->readonly = 1;
+	}
+	s->vol[slot] = v;
+	LN_LOG(1, "afpsrv: volume %u \"%s\" offered%s", v->id, v->name, v->readonly ? ", read-only" : "");
+	return v->id;
+}
+
+int afps_find_volume(const AfpsServer *s, const char *name)
+{
+	int i;
+	for (i = 0; i < AFPS_MAXVOL; i++)
+		if (s->vol[i] && !ln_strcasecmp(s->vol[i]->name, name))
+			return s->vol[i]->id;
+	return 0;
+}
+
+LnFs *afps_volume_fs(const AfpsServer *s, int id)
+{
+	return id >= 1 && id <= AFPS_MAXVOL && s->vol[id - 1] ? s->vol[id - 1]->fs : NULL;
+}
+
+int afps_volumes(const AfpsServer *s)
+{
+	int i, n = 0;
+	for (i = 0; i < AFPS_MAXVOL; i++)
+		n += s->vol[i] != NULL;
+	return n;
+}
+
+int afps_remove_volume(AfpsServer *s, int id)
+{
+	AfpsVol *v = id >= 1 && id <= AFPS_MAXVOL ? s->vol[id - 1] : NULL;
+	int i;
+	if (!v)
+		return LN_ENOENT;
+	afps_afp_close_volume(s, v);
+	for (i = 0; i < AFPS_MAXSESS; i++)
+		s->sess[i].vol_open &= (u8)~(1u << (id - 1));
+	afps_names_free(&v->names);
+	s->vol[id - 1] = NULL;
+	if (s->v == v)
+		s->v = NULL;
+	LN_LOG(1, "afpsrv: volume %d no longer offered", id);
+	ln_free(v);
+	return LN_OK;
 }
 
 static AfpsSess *sess_of(AfpsServer *s, unsigned id)
@@ -144,7 +225,9 @@ void afps_free(AfpsServer *s)
 		if (s->sess[i].used)
 			sess_close(s, &s->sess[i], 1);
 	afps_afp_free(s);
-	afps_names_free(&s->names);
+	for (i = 0; i < AFPS_MAXVOL; i++)
+		if (s->vol[i])
+			afps_remove_volume(s, i + 1);
 	ln_free(s);
 }
 

@@ -11,6 +11,10 @@
  */
 #include <stdlib.h>
 #include "testutil.h"
+
+/* the first volume a server offers, and its desktop reference (the same number) */
+#define AFPS_VOLID 1
+#define AFPS_DTREF 1
 #include "ln_vfs.h"
 #include "ln_sys.h"
 #include "afpsrv/afps_int.h"
@@ -354,12 +358,12 @@ static void big_folders(const LnOps *ops, LnFs *fs)
 		       (unsigned long)(ln_host_mem_peak - before), (unsigned long)(ln_host_mem_used - before));
 		/* the table holds a bounded number of file names (the oldest went), and the names that
 		 * came back first find their objects, the mangled ones too (listed again) */
-		CHECK(srv->names.live <= AFPS_LIVE_FILES);
+		CHECK(srv->vol[0]->names.live <= AFPS_LIVE_FILES);
 		if (n == 5000) {
 			/* listed again, the folder shows the same names: a mangled name keeps its ID */
 			static char again[200][32];
 			u32 mid = afps_mangled_id((const u8 *)keep[0], strlen(keep[0]));
-			CHECK(mid && afps_names_put_away(&srv->names, mid) != 0);
+			CHECK(mid && afps_names_put_away(&srv->vol[0]->names, mid) != 0);
 			CHECK_INT(enum_all(did, 100, 4624, &dirs, again, 200), n);
 			for (i = 0; i < 200; i++)
 				CHECK_STR(again[i], keep[i]);
@@ -367,7 +371,7 @@ static void big_folders(const LnOps *ops, LnFs *fs)
 		}
 		for (i = 0; i < 8; i++) {
 			u32 mid = afps_mangled_id((const u8 *)keep[i], strlen(keep[i]));
-			int away = mid && afps_names_put_away(&srv->names, mid) != 0;
+			int away = mid && afps_names_put_away(&srv->vol[0]->names, mid) != 0;
 			if (n == 5000 && i == 0)
 				CHECK(away);                     /* "Alice68-NativeCall-b92847d-#..." went */
 			CHECK_INT(getparms(did, keep[i], FDBIT_NODEID, FDBIT_NODEID, &isdir), kFPNoErr);
@@ -428,6 +432,179 @@ static void big_folders(const LnOps *ops, LnFs *fs)
 	}
 	afps_free(srv);
 	srv = NULL;
+}
+
+
+/* the entries of a volume's root, one page */
+static int enum_vol(unsigned vol, int *dirs)
+{
+	AfpBuf *b = start(FPEnumerate, 0);
+	s32 e;
+	afp_b_u16(b, vol);
+	afp_b_u32(b, AFPS_ROOT);
+	afp_b_u16(b, FDBIT_LNAME);
+	afp_b_u16(b, FDBIT_LNAME);
+	afp_b_u16(b, 50);
+	afp_b_u16(b, 1);
+	afp_b_u16(b, 4000);
+	path2(b, "");
+	e = call(b);
+	*dirs = 0;
+	return e == kFPNoErr ? ln_be16(rsp.data + 4) : -1;
+}
+
+/* ---- several shares on the desktop at once (29 November 2026): one server, a volume for each
+ * share Lagoon put on the desktop. Until then the server had one volume, and a second Put on
+ * Desktop closed the first (the owner's "The file server has closed down"). A share the server
+ * will not write (a Windows share with "Everyone: Read") is a read-only volume. ---- */
+static int vol_open(const char *name, unsigned *id, unsigned *attr)
+{
+	AfpBuf *b = start(FPOpenVol, 0);
+	s32 e;
+	afp_b_u16(b, VOLBIT_ATTR | VOLBIT_ID);
+	afp_b_pstr(b, name);
+	e = call(b);
+	if (e == kFPNoErr && rsp.len >= 6) {
+		*attr = ln_be16(rsp.data + 2);
+		*id = ln_be16(rsp.data + 4);
+	}
+	return e;
+}
+
+static void multi_volume(void)
+{
+	const LnOps *o1, *o2;
+	LnFs *f1, *f2;
+	AfpBuf *b;
+	unsigned id = 0, attr = 0, nv;
+	int asked;
+	u16 ref1, ref2;
+	s32 e;
+	CHECK_INT(ln_vfs_mount_url("mem://t/vol1?seed=1", NULL, &o1, &f1), LN_OK);
+	CHECK_INT(ln_vfs_mount_url("mem://t/vol2?seed=1&ro=1", NULL, &o2, &f2), LN_OK);
+	if (!guest_server(o1, f1))
+		return;
+	CHECK_INT(afps_volumes(srv), 1);
+	CHECK_INT(afps_add_volume(srv, "Music", 0, o2, f2), 2);
+	CHECK_INT(afps_add_volume(srv, "music", 0, o2, f2), LN_EEXIST);   /* names without case */
+	CHECK_INT(afps_find_volume(srv, "MUSIC"), 2);
+	CHECK_INT(afps_volumes(srv), 2);
+	CHECK(afps_volume_fs(srv, 2) == f2);
+
+	/* the volume list names both */
+	b = start(FPGetSrvrParms, 0);
+	b->len = 1;
+	CHECK_INT(call(b), kFPNoErr);
+	nv = rsp.data[4];
+	CHECK_INT(nv, 2);
+	CHECK_INT(rsp.data[6], 5);
+	CHECK(!memcmp(rsp.data + 7, "Share", 5));
+	CHECK_INT(rsp.data[13], 5);
+	CHECK(!memcmp(rsp.data + 14, "Music", 5));
+
+	/* both open, with their own IDs; the read-only share is a read-only volume, though
+	 * lagoon.conf did not say so */
+	CHECK_INT(vol_open("Music", &id, &attr), kFPNoErr);
+	CHECK_INT(id, 2);
+	CHECK_INT(attr & VOLATTR_READONLY, VOLATTR_READONLY);
+	CHECK_INT(vol_open("Share", &id, &attr), kFPNoErr);
+	CHECK_INT(id, 1);
+	CHECK_INT(attr & VOLATTR_READONLY, 0);
+	CHECK_INT(vol_open("Nothing", &id, &attr), kFPObjectNotFound);
+
+	/* the read-only volume's root: no "Make Changes" for anyone */
+	b = start(FPGetFileDirParms, 0);
+	afp_b_u16(b, 2);
+	afp_b_u32(b, AFPS_ROOT);
+	afp_b_u16(b, 0);
+	afp_b_u16(b, DBIT_ACCESS);
+	path2(b, "");
+	CHECK_INT(call(b), kFPNoErr);
+	CHECK_INT(ln_be32(rsp.data + 6), 0x83030303);
+
+	/* a file of each, read through forks open at the same time */
+	b = start(FPOpenFork, 0);
+	afp_b_u16(b, 2);
+	afp_b_u32(b, AFPS_ROOT);
+	afp_b_u16(b, FBIT_DFLEN);
+	afp_b_u16(b, AFP_ACC_READ);
+	path2(b, "ReadMe.txt");
+	CHECK_INT(call(b), kFPNoErr);
+	ref2 = ln_be16(rsp.data + 2);
+	CHECK_INT(ln_be32(rsp.data + 4), 35);
+	CHECK_INT(openfork(AFPS_ROOT, "MixedCase.TXT", 0, AFP_ACC_READ, &ref1), kFPNoErr);
+	CHECK(ref1 != ref2);
+	CHECK_INT(rd(ref2, 0, 100), kFPEOFErr);
+	CHECK_INT(rsp.len, 35);
+	CHECK(!memcmp(rsp.data, "Hello from the Lagoon mem backend.\n", 35));
+	CHECK_INT(rd(ref1, 0, 100), kFPEOFErr);
+	CHECK_INT(rsp.len, 11);
+	/* the resource fork of a file with none, read-only share: empty, not refused */
+	b = start(FPOpenFork, 0x80);
+	afp_b_u16(b, 2);
+	afp_b_u32(b, AFPS_ROOT);
+	afp_b_u16(b, FBIT_RFLEN);
+	afp_b_u16(b, AFP_ACC_READ | 0x20);          /* read, deny write: as the Finder opens a source */
+	path2(b, "ReadMe.txt");
+	CHECK_INT(call(b), kFPNoErr);
+	CHECK_INT(ln_be32(rsp.data + 4), 0);
+	CHECK_INT(closefork(ln_be16(rsp.data + 2)), kFPNoErr);
+	/* writing there: the volume is locked */
+	b = start(FPOpenFork, 0);
+	afp_b_u16(b, 2);
+	afp_b_u32(b, AFPS_ROOT);
+	afp_b_u16(b, 0);
+	afp_b_u16(b, AFP_ACC_READ | AFP_ACC_WRITE);
+	path2(b, "ReadMe.txt");
+	CHECK_INT(call(b), kFPVolLocked);
+	b = start(FPCreateFile, 0);
+	afp_b_u16(b, 2);
+	afp_b_u32(b, AFPS_ROOT);
+	path2(b, "New.txt");
+	CHECK_INT(call(b), kFPVolLocked);
+	/* the writable one takes a file */
+	b = start(FPCreateFile, 0);
+	afp_b_u16(b, 1);
+	afp_b_u32(b, AFPS_ROOT);
+	path2(b, "New.txt");
+	CHECK_INT(call(b), kFPNoErr);
+	/* a fork call names its volume through the fork: a calls on the wrong ID fails */
+	b = start(FPGetVolParms, 0);
+	afp_b_u16(b, 3);
+	afp_b_u16(b, VOLBIT_ID);
+	CHECK_INT(call(b), kFPParamErr);
+	/* the desktop: a reference per volume */
+	b = start(FPOpenDT, 0);
+	afp_b_u16(b, 2);
+	CHECK_INT(call(b), kFPNoErr);
+	CHECK_INT(ln_be16(rsp.data), 2);
+
+	/* one volume goes (the share put away by Lagoon): the other still works, its fork too */
+	CHECK_INT(afps_remove_volume(srv, 1), LN_OK);
+	CHECK_INT(afps_remove_volume(srv, 1), LN_ENOENT);
+	CHECK_INT(afps_volumes(srv), 1);
+	CHECK_INT(rd(ref1, 0, 10), kFPParamErr);    /* its fork closed with it */
+	CHECK_INT(rd(ref2, 0, 5), kFPNoErr);
+	CHECK(!memcmp(rsp.data, "Hello", 5));
+	CHECK_INT(vol_open("Share", &id, &attr), kFPObjectNotFound);
+	CHECK_INT(vol_open("Music", &id, &attr), kFPNoErr);
+	b = start(FPGetSrvrParms, 0);
+	b->len = 1;
+	CHECK_INT(call(b), kFPNoErr);
+	CHECK_INT(rsp.data[4], 1);
+	{
+		int dirs;
+		CHECK(enum_vol(2, &dirs) > 0);
+	}
+	/* a third added later reuses the free slot */
+	CHECK_INT(afps_add_volume(srv, "Again", 0, o1, f1), 1);
+	CHECK_INT(closefork(ref2), kFPNoErr);
+	(void)asked;
+	(void)e;
+	afps_free(srv);
+	srv = NULL;
+	o1->unmount(f1);
+	o2->unmount(f2);
 }
 
 int main(void)
@@ -1159,6 +1336,7 @@ int main(void)
 	}
 
 	big_folders(ops, fs);
+	multi_volume();
 
 	ops->unmount(fs);
 	T_DONE("t_afpsrv");

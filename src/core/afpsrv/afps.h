@@ -67,7 +67,7 @@ typedef struct AsTransport {
 
 typedef struct AfpsConfig {
 	char server[32];         /* server name (NBP object, FPGetSrvrInfo), Mac Roman, <= 31 */
-	char volume[28];         /* the volume's name, Mac Roman, <= 27 (AFP 2.x) */
+	char volume[28];         /* the first volume's name, Mac Roman, <= 27 (AFP 2.x) */
 	char machine[17];        /* FPGetSrvrInfo machine type */
 	int  readonly;
 	int  no_guest;           /* refuse "No User Authent" */
@@ -77,8 +77,22 @@ typedef struct AfpsConfig {
 
 typedef struct AfpsServer AfpsServer;
 
-/* ops/fs: a mounted share the server uses (and does not unmount). The transport is copied. */
+/* ops/fs: a mounted share the server uses (and does not unmount), offered as the volume
+ * cfg->volume (cfg->readonly); ops NULL: a server with no volume yet. The transport is copied. */
 AfpsServer *afps_new(const AfpsConfig *cfg, const LnOps *ops, LnFs *fs, const AsTransport *t);
+/* one more share offered as a volume of its own (name: Mac Roman, <= 27 bytes, unique without
+ * case); the server does not unmount it. Returns the AFP volume ID (> 0), or LN_EEXIST (that
+ * name is offered), LN_ENOSPC (AFPS_MAXVOL offered), LN_EINVAL, LN_ENOMEM */
+int  afps_add_volume(AfpsServer *s, const char *name, int readonly, const LnOps *ops, LnFs *fs);
+/* the volume ID of the volume offered under name, or 0 */
+int  afps_find_volume(const AfpsServer *s, const char *name);
+/* stop offering a volume: its open forks close (a client still using it gets errors) and its ops/fs
+ * are no longer used, so that the caller may unmount it. 0 or LN_ENOENT */
+int  afps_remove_volume(AfpsServer *s, int id);
+/* the share behind a volume (for the caller to unmount), NULL if no such volume */
+LnFs *afps_volume_fs(const AfpsServer *s, int id);
+/* volumes offered now */
+int  afps_volumes(const AfpsServer *s);
 /* tells open sessions the server is going down now (ASP Attention, AFP's code $8000); the server
  * goes on answering, so that the clients can log out and put their volumes away */
 void afps_shutdown(AfpsServer *s);
@@ -100,6 +114,11 @@ size_t afps_status(const AfpsServer *s, u8 *out, size_t max);
  * as the bridge shows the server's UTF-8 name; a longer one "start#XXXX.ext" (afps_names.c). For
  * Lagoon's Download on the Mac, whose Standard File dialog gets it as its default. The length. */
 int afps_mac_file_name(const char *utf8, char *out, size_t max);
+/* the Mac type and creator (eight bytes into tc, no NUL) a file of this name gets when it has no
+ * Finder info of its own, from its extension (".zip" ZIP /SITx, ".mp3" MPG3/TVOD, ".txt" TEXT/ttxt
+ * ...): the bridge's table, also for Lagoon's Download on the Mac. 1 if the extension is known,
+ * else 0 and tc untouched */
+int afps_type_creator(const char *name, char tc[8]);
 
 /* ---- the multinode in front of the server (afps_relay.c) ----
  * System 7's AppleShare client will not use a server on its own node (it gives up with

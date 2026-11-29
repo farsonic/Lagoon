@@ -162,6 +162,17 @@ static LnCreds creds;
 static char share_name[64];
 static u8 srv_name[33], vol_name[29];            /* Pascal strings, Mac Roman, and a NUL after */
 static AfpsServer *srv;
+/* the shares offered, a volume each (29 November 2026: until then one share at a time, the
+ * server named after it, so that a second Put on Desktop closed the first share's volume):
+ * by AFP volume ID, the connection and the share's name, for unmounting at the end and for the
+ * front end's questions */
+static const LnOps *vol_ops[AFPS_MAXVOL + 1];
+static char vol_share[AFPS_MAXVOL + 1][64];
+/* a share to add while the server runs: the front end fills it and sets add_state 1; the thread
+ * connects, offers it (add_state 2) or gives up (3, add_err) */
+static char add_url[LN_URL_MAX + 64], add_share[64];
+static LnCreds add_creds;
+static volatile int add_state, add_err;
 static u32 req_gen;
 
 /* the thread */
@@ -526,6 +537,8 @@ static int poll_multinode(void)
 	return any;
 }
 
+static void mac_name(const char *utf8, u8 *out, size_t max);
+
 static void fail(int err, int oserr)
 {
 	last_err = err;
@@ -565,6 +578,10 @@ void lmb_thread_main(void)
 		fail(LN_ENOMEM, 0);
 		goto done;
 	}
+	vol_ops[1] = ops;                            /* the first volume is ID 1 */
+	ln_strlcpy(vol_share[1], share_name, sizeof vol_share[1]);
+	ops = NULL;
+	fs = NULL;
 	for (i = 0; i < NGETREQ; i++)
 		arm(&br->get[i]);
 	relay.server = user_node;
@@ -574,6 +591,31 @@ void lmb_thread_main(void)
 	last_tick = ln_ms();
 	while (!stop_wanted) {
 		int a = poll_multinode(), b = poll_calls();
+		if (add_state == 1) {                    /* Put on Desktop for one more share */
+			const LnOps *aops = NULL;
+			LnFs *afs = NULL;
+			u8 vn[29];
+			int id;
+			LN_LOG(1, "bridge: connecting to %s for a volume of its own", add_share);
+			r = ln_vfs_mount_url(add_url, &add_creds, &aops, &afs);
+			ln_wipe(&add_creds, sizeof add_creds);
+			ln_wipe(add_url, sizeof add_url);
+			if (r == LN_OK) {
+				mac_name(add_share, vn, 27);
+				id = afps_add_volume(srv, (const char *)vn + 1, 0, aops, afs);
+				if (id > 0) {
+					vol_ops[id] = aops;
+					ln_strlcpy(vol_share[id], add_share, sizeof vol_share[id]);
+					r = LN_OK;
+				} else {
+					aops->unmount(afs);
+					r = id;
+				}
+			}
+			add_err = r;
+			add_state = r == LN_OK ? 2 : 3;
+			continue;
+		}
 		if (a || b)
 			continue;
 		if (ln_ms() - last_tick >= 1000) {
@@ -606,7 +648,18 @@ done:
 				lmb_thread_yield(20);
 		}
 		LN_LOG(1, "bridge: %d sessions left after %lu ms", afps_sessions(srv), (unsigned long)(ln_ms() - t0));
-		afps_free(srv);
+		{
+			LnFs *vfs[AFPS_MAXVOL + 1];
+			for (i = 1; i <= AFPS_MAXVOL; i++)
+				vfs[i] = afps_volume_fs(srv, i);
+			afps_free(srv);
+			for (i = 1; i <= AFPS_MAXVOL; i++) {
+				if (vfs[i] && vol_ops[i])
+					vol_ops[i]->unmount(vfs[i]);
+				vol_ops[i] = NULL;
+				vol_share[i][0] = 0;
+			}
+		}
 		srv = NULL;
 		t0 = ln_ms();
 		for (;;) {                               /* let the CloseSess go out, two seconds at most */
@@ -753,7 +806,23 @@ int lm_bridge_start(const char *u, const LnCreds *cr, const char *name)
 	unsigned char pb[PB_SIZE];
 	long *frame;
 	short r = -1;
-	if (state == LMB_STARTING || state == LMB_SERVING || state == LMB_STOPPING)
+	if (state == LMB_SERVING) {                  /* running: one more volume, added by the thread */
+		if (lm_bridge_offers(name))
+			return LN_OK;
+		if (add_state == 1)
+			return LN_EINUSE;
+		ln_strlcpy(add_url, u, sizeof add_url);
+		if (cr)
+			add_creds = *cr;
+		else
+			memset(&add_creds, 0, sizeof add_creds);
+		ln_strlcpy(add_share, name, sizeof add_share);
+		add_err = 0;
+		add_state = 1;
+		ask_dt();
+		return LN_OK;
+	}
+	if (state == LMB_STARTING || state == LMB_STOPPING)
 		return LN_EINUSE;
 	state = LMB_OFF;
 	last_err = last_oserr = 0;
@@ -811,7 +880,8 @@ int lm_bridge_start(const char *u, const LnCreds *cr, const char *name)
 	else
 		memset(&creds, 0, sizeof creds);
 	ln_strlcpy(share_name, name, sizeof share_name);
-	mac_name(name, srv_name, 31);
+	/* one server, "Lagoon", with a volume for each share put on the desktop */
+	memcpy(srv_name, "\006Lagoon", 8);
 	mac_name(name, vol_name, 27);
 	memset(br->get, 0, sizeof br->get);
 	memset(br->rsp, 0, sizeof br->rsp);
@@ -850,12 +920,27 @@ int lm_bridge_state(int *err, int *oserr)
 	return state;
 }
 
-const char *lm_bridge_name(void)
+int lm_bridge_offers(const char *name)
 {
-	return state == LMB_SERVING || state == LMB_STARTING ? share_name : "";
+	int i;
+	if (state != LMB_SERVING)
+		return 0;
+	for (i = 1; i <= AFPS_MAXVOL; i++)
+		if (vol_ops[i] && !strcmp(vol_share[i], name))
+			return 1;
+	return 0;
 }
 
-int lm_bridge_mount(void)
+int lm_bridge_adding(int *err)
+{
+	if (err)
+		*err = add_err;
+	if (state != LMB_SERVING && add_state == 1)
+		return 3;                                /* the server went away meanwhile */
+	return add_state;
+}
+
+int lm_bridge_mount(const char *name)
 {
 	/* AFPVolMountInfo (Inside Macintosh: Files 2-110): the offsets count from the record's
 	 * start; guest: no user name, no password */
@@ -865,6 +950,7 @@ int lm_bridge_mount(void)
 	short r;
 	if (state != LMB_SERVING)
 		return -1;
+	mac_name(name, vol_name, 27);                /* the share's volume, as afps_add_volume named it */
 	memset(info, 0, sizeof info);
 	zone = (int)(p - info);   *p++ = 1; *p++ = '*';
 	server = (int)(p - info); memcpy(p, srv_name, srv_name[0] + 1); p += srv_name[0] + 1;
@@ -915,6 +1001,7 @@ void lm_bridge_stop(void)
 		/* else it is stuck in a wait: its memory stays (the application's heap goes with it) */
 	}
 	srv = NULL;
+	add_state = 0;
 	state = LMB_OFF;
 	LN_LOG(1, "bridge: stopped");
 }

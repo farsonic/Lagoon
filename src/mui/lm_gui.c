@@ -522,9 +522,29 @@ static void put_on_desktop(const LnShare *s)
 		return;
 	}
 	st = lm_bridge_state(NULL, NULL);
-	if (st == LMB_SERVING && strcmp(lm_bridge_name(), s->name))
-		lm_bridge_stop();                    /* one share at a time */
-	if (lm_bridge_state(NULL, NULL) != LMB_SERVING) {
+	if (st == LMB_SERVING) {
+		/* the server runs: this share becomes one more of its volumes (the others stay) */
+		if (!lm_bridge_offers(s->name)) {
+			creds_of(s, &cr);
+			r = lm_bridge_start(s->url, &cr, s->name);
+			memset(&cr, 0, sizeof cr);
+			if (r != LN_OK) {
+				bridge_failed(s, r, 0);
+				return;
+			}
+			ln_snprintf(t, sizeof t, S(MSG_BRIDGE_STARTING), s->name);
+			status(tstatus, t);
+			sleep_app(1);
+			t0 = ln_ms();
+			while ((st = lm_bridge_adding(&err)) == 1 && ln_ms() - t0 < 90000)
+				lm_yield(NULL);
+			sleep_app(0);
+			if (st != 2) {
+				bridge_failed(s, st == 1 ? LN_ETIMEDOUT : err, 0);
+				return;
+			}
+		}
+	} else {
 		if (st == LMB_FAILED)
 			lm_bridge_stop();
 		creds_of(s, &cr);
@@ -555,7 +575,7 @@ static void put_on_desktop(const LnShare *s)
 	ln_snprintf(t, sizeof t, S(MSG_BRIDGE_MOUNTING), s->name);
 	status(tstatus, t);
 	sleep_app(1);
-	r = lm_bridge_mount();
+	r = lm_bridge_mount(s->name);
 	sleep_app(0);
 	if (r != 0) {
 		bridge_failed(s, 0, r);
@@ -591,6 +611,27 @@ static int ask_file(int save, const char *title, const char *initial, char *path
 }
 
 #define CHUNK 16384
+#ifdef LM_BRIDGE
+/* the Mac: files copied byte for byte (riptide mm_os.c; Open/Read/Write there are for text and
+ * exchange CR and LF), a downloaded file typed from its extension as the bridge types files */
+BPTR mm_open_binary(CONST_STRPTR name, LONG mode, const char *type, const char *creator);
+static BPTR open_copy(const char *path, LONG mode, const char *share_name)
+{
+	char tc[8];
+	if (mode != MODE_NEWFILE)
+		return mm_open_binary((CONST_STRPTR)path, mode, NULL, NULL);
+	if (!afps_type_creator(share_name, tc))
+		memcpy(tc, "BINA????", 8);               /* a document the Finder shows as such */
+	return mm_open_binary((CONST_STRPTR)path, mode, tc, tc + 4);
+}
+#else
+static BPTR open_copy(const char *path, LONG mode, const char *share_name)
+{
+	(void)share_name;
+	return Open((CONST_STRPTR)path, mode);
+}
+#endif
+
 static void download(void)
 {
 	LONG k = active(flist);
@@ -616,7 +657,7 @@ static void download(void)
 		return;
 	join(rpath, sizeof rpath, fdir, fent[k].name);
 	buf = ln_alloc(CHUNK);
-	out = buf ? Open((CONST_STRPTR)path, MODE_NEWFILE) : 0;
+	out = buf ? open_copy(path, MODE_NEWFILE, fent[k].name) : 0;
 	if (!out) {
 		ln_snprintf(t, sizeof t, S(MSG_FILE_ERROR), path);
 		status(fstatus, t);
@@ -671,7 +712,7 @@ static void upload(void)
 	}
 	join(rpath, sizeof rpath, fdir, name);
 	buf = ln_alloc(CHUNK);
-	in = buf ? Open((CONST_STRPTR)path, MODE_OLDFILE) : 0;
+	in = buf ? open_copy(path, MODE_OLDFILE, name) : 0;
 	if (!in) {
 		ln_snprintf(t, sizeof t, S(MSG_FILE_ERROR), path);
 		status(fstatus, t);

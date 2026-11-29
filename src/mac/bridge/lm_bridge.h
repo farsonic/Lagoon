@@ -29,12 +29,17 @@ int  lm_bridge_start(const char *url, const LnCreds *cr, const char *name);
 int  lm_bridge_state(int *err, int *oserr);
 /* the application's wait (mac_main.c): a tick to other programs */
 void lm_yield(void *arg);
-/* the share being offered ("" if none) */
-const char *lm_bridge_name(void);
-/* mount the offered share on the desktop (the File Manager's PBVolumeMount, as an alias would):
+/* One server, "Lagoon", offers every share put on the desktop as a volume of its own. While it
+ * runs, lm_bridge_start asks its thread to add the share (if not offered already) and returns at
+ * once: lm_bridge_adding then says 1 while it connects, 2 when the volume is offered, 3 when it
+ * failed (*err), 0 when nothing was asked. */
+int  lm_bridge_adding(int *err);
+/* this share (by its name in lagoon.conf) is offered as a volume now */
+int  lm_bridge_offers(const char *name);
+/* mount the share's volume on the desktop (the File Manager's PBVolumeMount, as an alias would):
  * the Mac's result code, 0 = mounted */
-int  lm_bridge_mount(void);
-/* stop offering it: the AppleShare client is told the server is going (its volume goes) */
+int  lm_bridge_mount(const char *name);
+/* stop the server: the AppleShare client is told it is going (every volume goes) */
 void lm_bridge_stop(void);
 
 /* ---- for the Mac layer (sys_mac.c, net_mac.c, mac_main.c) ---- */

@@ -41,8 +41,6 @@ enum {
 #define AFPS_PARENT_OF_ROOT 1
 #define AFPS_ROOT           2
 #define AFPS_FIRST_ID       16   /* IDs below are reserved */
-#define AFPS_VOLID          1
-#define AFPS_DTREF          1
 /* path types: short (ProDOS/MS-DOS) and long (Mac) names */
 #define AFPS_PATH_SHORT 1
 #define AFPS_PATH_LONG  2
@@ -154,7 +152,8 @@ int  afps_hidden_name(const char *name);
 
 typedef struct AfpsSess {
 	u8     used, id;
-	u8     logged_in, vol_open;
+	u8     logged_in;
+	u8     vol_open;         /* volumes this session opened, a bit per slot */
 	u8     warned;           /* told the server is going down */
 	AsAddr wss;              /* the workstation's session socket */
 	u32    last_rx;          /* ln_ms() of the last packet from the workstation */
@@ -163,6 +162,7 @@ typedef struct AfpsSess {
 
 typedef struct AfpsFork {
 	u8      used, rsrc, write, sess;
+	u8      vol;             /* the volume's slot in the server (AfpsServer.vol) */
 	u32     node;
 	LnFile *f;
 	AfpsAd  ad;              /* resource fork: where it is in the "._" file */
@@ -201,21 +201,33 @@ typedef struct AfpsWin {
 } AfpsWin;
 #define AFPS_WIN_IDLE_MS 30000   /* a listing left open this long is closed */
 
-struct AfpsServer {
-	AfpsConfig  cfg;
+/* a volume: one share the server offers. The server offers several (Lagoon's "Put on Desktop"
+ * adds one per share), each with its own connection, ID table and listing window; AFP calls name
+ * theirs by the volume ID (FPOpenVol's answer), which is also the volume's desktop reference */
+#define AFPS_MAXVOL 8
+typedef struct AfpsVol {
+	u16         id;          /* AFP volume ID: the slot + 1 */
+	char        name[28];    /* Mac Roman, <= 27 (AFP 2.x) */
+	int         readonly;
 	const LnOps *ops;
 	LnFs       *fs;
-	AsTransport t;
 	AfpsNames   names;
+	AfpsWin     win;
+	struct { u32 id, when; u16 n; } offs[16];   /* recent folders' offspring counts */
+	unsigned    offs_pos;
+} AfpsVol;
+
+struct AfpsServer {
+	AfpsConfig  cfg;
+	AsTransport t;
+	AfpsVol    *vol[AFPS_MAXVOL];   /* NULL = a free slot */
+	AfpsVol    *v;           /* the volume of the call being answered (afps_afp_call) */
 	AfpsSess    sess[AFPS_MAXSESS];
 	AfpsFork    fork[AFPS_MAXFORK];
 	AfpsWrite   wr[AFPS_MAXWRITE];
 	u8          next_sid;
 	struct { AsAddr a; u16 tid; } recent[AFPS_RECENT];
 	unsigned    recent_pos;
-	AfpsWin     win;
-	struct { u32 id, when; u16 n; } offs[16];   /* recent folders' offspring counts */
-	unsigned    offs_pos;
 	u8          no_ad;       /* put_params: this item has no "._" file (the window's bits) */
 	u8          scratch[AS_QUANTUM + 64];   /* replies are built here */
 };
@@ -231,5 +243,7 @@ void afps_afp_close_session(AfpsServer *s, AfpsSess *se);
 /* once a second: listings left open are closed */
 void afps_afp_tick(AfpsServer *s);
 void afps_afp_free(AfpsServer *s);
+/* a volume's forks and listing closed (it is going away) */
+void afps_afp_close_volume(AfpsServer *s, AfpsVol *v);
 
 #endif
