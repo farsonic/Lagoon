@@ -478,7 +478,7 @@ int main(void)
 		CHECK_STR(back, "a:b");
 		l = afps_to_mac("\xc5\xbf.txt", 0x1A2B, mac, 31);              /* U+017F: no Mac Roman */
 		mac[l] = 0;
-		CHECK_STR((char *)mac, "_.txt#1A2B");
+		CHECK_STR((char *)mac, "_#1A2B.txt");                          /* the extension kept */
 		CHECK_INT(afps_mangled_id(mac, (size_t)l), 0x1A2B);
 		CHECK_INT(afps_mangled_id((const u8 *)"plain", 5), 0);
 		memset(back, 'x', 40);
@@ -486,6 +486,69 @@ int main(void)
 		l = afps_to_mac(back, 0x10, mac, 31);
 		CHECK_INT(l, 31);
 		CHECK(!memcmp(mac + 28, "#10", 3));
+		CHECK_INT(afps_mangled_id(mac, (size_t)l), 0x10);
+	}
+
+	/* long names (a tester's System 7 crashed on names over 31 characters): never more than
+	 * 31 bytes, the extension kept where it fits, unique, the ID found again; names that only
+	 * look mangled are not taken for one; Download's HFS name */
+	{
+		static const char *const longs[] = {
+			"Alice68-NativeCall-b92847d-interp-00001.log",
+			"Alice68-NativeCall-b92847d-interp-00002.log",
+			"A very long name for a document with no extension at all",
+			"Quarterly report: sales by region and month.xlsx",          /* ':' and a 4-letter extension */
+			"Track 07 \xe2\x80\x94 \xe6\x97\xa5\xe6\x9c\xac.mp3",          /* short, but unspellable */
+			"name.with.too.long.extension.backup",                      /* extension of 6: not kept */
+			"x.averyveryveryveryveryveryverylongextension",
+		};
+		u8 m[8][40];
+		int ml[8], a, c2;
+		for (a = 0; a < 7; a++) {
+			u32 id = 0x100 + (u32)a * 0x1111;
+			ml[a] = afps_to_mac(longs[a], id, m[a], 31);
+			CHECK(ml[a] > 0 && ml[a] <= 31);
+			CHECK_INT(afps_mangled_id(m[a], (size_t)ml[a]), id);
+			for (c2 = 0; c2 < ml[a]; c2++)
+				CHECK(m[a][c2] != ':');
+		}
+		CHECK(ml[0] != ml[1] || memcmp(m[0], m[1], (size_t)ml[0]));
+		CHECK(ml[0] == 31 && !memcmp(m[0] + 31 - 4, ".log", 4));
+		CHECK(!memcmp(m[3] + ml[3] - 5, ".xlsx", 5));
+		CHECK(!memcmp(m[4] + ml[4] - 4, ".mp3", 4));
+		m[5][ml[5]] = 0;
+		CHECK(strstr((char *)m[5], ".backup") == NULL);
+		/* 31 bytes exactly stays as it is; 32 does not */
+		{
+			char n31[40], n32[40];
+			memset(n31, 'a', 31); n31[31] = 0;
+			memset(n32, 'b', 32); n32[32] = 0;
+			CHECK_INT(afps_to_mac(n31, 7, m[7], 31), 31);
+			CHECK(!memcmp(m[7], n31, 31));
+			CHECK_INT(afps_to_mac(n32, 7, m[7], 31), 31);
+			CHECK(!memcmp(m[7] + 29, "#7", 2));
+		}
+		/* names that look like "start#ID.ext" but are not */
+		CHECK_INT(afps_mangled_id((const u8 *)"Take#12.mp3", 11), 0x12);   /* looks like one: */
+		CHECK_INT(afps_mangled_id((const u8 *)"Take#12.mp3.bak", 15), 0);  /* the caller checks */
+		CHECK_INT(afps_mangled_id((const u8 *)"Take#XY.mp3", 11), 0);
+		CHECK_INT(afps_mangled_id((const u8 *)"Take#.mp3", 9), 0);
+		CHECK_INT(afps_mangled_id((const u8 *)"Take#12.", 8), 0);
+		CHECK_INT(afps_mangled_id((const u8 *)"#12", 3), 0x12);
+		/* Download's default name on the Mac */
+		{
+			char d[64];
+			CHECK_INT(afps_mac_file_name("short.txt", d, sizeof d), 9);
+			CHECK_STR(d, "short.txt");
+			CHECK(afps_mac_file_name(longs[3], d, sizeof d) <= 31);
+			CHECK(strchr(d, ':') == NULL && strstr(d, ".xlsx") != NULL && strchr(d, '#') != NULL);
+			CHECK(afps_mac_file_name(longs[0], d, sizeof d) == 31);
+			{
+				char e[64];
+				afps_mac_file_name(longs[1], e, sizeof e);
+				CHECK(strcmp(d, e) != 0);                              /* two long names apart */
+			}
+		}
 	}
 
 	/* GetStatus: the AFP client's own parser reads the status block */
@@ -933,6 +996,51 @@ int main(void)
 	path2(b, "ReadMe.txt");
 	CHECK_INT(call(b), kFPNoErr);
 	CHECK_INT(rsp.data[0], 6);
+	/* long names through the server, as the Finder meets them: a folder with a long-named file
+	 * (shown "start#ID.mp3", 31 bytes, read by that name), a plain name that only looks
+	 * mangled ("Take#12.mp3": itself, not whatever has ID $12), and a 31-byte name */
+	{
+		LnFile *f;
+		static char keep2[8][32];
+		int dirs2 = 0, cnt, j, longi = -1, plaini = -1, i31 = -1;
+		u32 ldid;
+		static const char n31[] = "Exactly thirty-one bytes long.x";
+		CHECK_INT(ops->mkdir(fs, "LongNames"), LN_OK);
+		CHECK_INT(ops->open(fs, "LongNames/Interview with the band, recorded live in 1994.mp3", LN_O_WRITE | LN_O_CREATE, &f), LN_OK);
+		CHECK_INT((int)ops->write(f, 0, "0123456789abc", 13), 13);
+		ops->close(f);
+		CHECK_INT(ops->open(fs, "LongNames/Take#12.mp3", LN_O_WRITE | LN_O_CREATE, &f), LN_OK);
+		CHECK_INT((int)ops->write(f, 0, "1234567", 7), 7);
+		ops->close(f);
+		CHECK_INT((int)strlen(n31), 31);
+		CHECK_INT(ops->open(fs, "LongNames/Exactly thirty-one bytes long.x", LN_O_WRITE | LN_O_CREATE, &f), LN_OK);
+		ops->close(f);
+		CHECK_INT(getparms(AFPS_ROOT, "LongNames", 0, FDBIT_NODEID, &isdir), kFPNoErr);
+		ldid = ln_be32(rsp.data + 6);
+		cnt = enum_all(ldid, 10, 578, &dirs2, keep2, 8);
+		CHECK_INT(cnt, 3);
+		for (j = 0; j < cnt && j < 8; j++) {
+			size_t L = strlen(keep2[j]);
+			CHECK(L <= 31);
+			if (strchr(keep2[j], '#') && L == 31 && !strcmp(keep2[j] + L - 4, ".mp3"))
+				longi = j;
+			if (!strcmp(keep2[j], "Take#12.mp3"))
+				plaini = j;
+			if (!strcmp(keep2[j], n31))
+				i31 = j;
+		}
+		CHECK(longi >= 0 && plaini >= 0 && i31 >= 0);
+		if (longi >= 0) {
+			CHECK_INT(getparms(ldid, keep2[longi], FBIT_DFLEN, 0, &isdir), kFPNoErr);
+			CHECK_INT(ln_be32(rsp.data + 6), 13);
+		}
+		if (plaini >= 0) {
+			CHECK_INT(getparms(ldid, keep2[plaini], FBIT_DFLEN, 0, &isdir), kFPNoErr);
+			CHECK_INT(ln_be32(rsp.data + 6), 7);
+		}
+		/* a name of the "start#ID" form that names nothing here is not found */
+		CHECK_INT(getparms(ldid, "Nothing#3.mp3", FBIT_DFLEN, 0, &isdir), kFPObjectNotFound);
+	}
 	b = start(FPCopyFile, 0);
 	CHECK_INT(call(b), kFPCallNotSupported);
 

@@ -114,8 +114,15 @@ static void elem_name(AfpsServer *s, u32 parent, const u8 *mac, size_t n, char *
 	u32 id = afps_mangled_id(mac, n);
 	const AfpsNode *nd = afps_names_node(&s->names, id);
 	if (id && nd && nd->parent == parent) {
-		ln_strlcpy(out, nd->name, max);
-		return;
+		/* only if that object is shown under exactly this name: a plain name can look mangled
+		 * ("Take#12.mp3"), and must not stand for whatever has ID $12 */
+		u8 m[AFPS_NAME_MAX + 1];
+		int l = afps_to_mac(nd->name, id, m, AFPS_NAME_MAX);
+		if (l == (int)n && !memcmp(m, mac, n)) {
+			ln_strlcpy(out, nd->name, max);
+			return;
+		}
+		id = 0;
 	}
 	if (id && !nd && find_again(s, parent, id, mac, n, out, max))
 		return;

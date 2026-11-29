@@ -33,6 +33,7 @@
 #include "lm_gui.h"
 #ifdef LM_BRIDGE
 #include "bridge/lm_bridge.h"                    /* the Mac's AppleShare bridge (src/mac/bridge) */
+#include "afpsrv/afps.h"                         /* afps_mac_file_name: Download's default name */
 #endif
 #define LM_STRINGS_ARRAY
 #include "lm_strings.h"
@@ -593,7 +594,7 @@ static int ask_file(int save, const char *title, const char *initial, char *path
 static void download(void)
 {
 	LONG k = active(flist);
-	char path[300], rpath[LN_URL_MAX], t[200];
+	char path[300], rpath[LN_URL_MAX], t[200], initial[100];
 	LnFile *f;
 	BPTR out;
 	char *buf;
@@ -603,7 +604,15 @@ static void download(void)
 		status(fstatus, S(MSG_SELECT_FIRST));
 		return;
 	}
-	if (!ask_file(1, S(MSG_ASL_SAVE), fent[k].name, path, sizeof path))
+#ifdef LM_BRIDGE
+	/* the Mac: an HFS name is 31 bytes of Mac Roman at most. The share's own name (UTF-8, any
+	 * length) given to Standard File as the default crashed System 7 once it was longer than 31
+	 * (a tester's F-line error); it gets the name the bridge would show, "start#XXXX.ext" */
+	afps_mac_file_name(fent[k].name, initial, sizeof initial);
+#else
+	ln_strlcpy(initial, fent[k].name, sizeof initial);
+#endif
+	if (!ask_file(1, S(MSG_ASL_SAVE), initial, path, sizeof path))
 		return;
 	join(rpath, sizeof rpath, fdir, fent[k].name);
 	buf = ln_alloc(CHUNK);

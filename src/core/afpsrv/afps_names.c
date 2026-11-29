@@ -71,10 +71,22 @@ static int hex_suffix(u32 id, char *t)
 	return ln_snprintf(t, 12, "#%X", (unsigned)id);
 }
 
+/* A name's extension as the mangled form keeps it: the last '.' and one to five characters after
+ * it, none of them '#' or '.', and not the whole name. Its offset, or -1. */
+static int ext_at(const u8 *m, size_t n)
+{
+	size_t i = n;
+	while (i > 0 && m[i - 1] != '.' && m[i - 1] != '#' && n - i < 6)
+		i--;
+	if (i < 2 || m[i - 1] != '.' || i == n || n - i > 5)
+		return -1;
+	return (int)(i - 1);
+}
+
 int afps_to_mac(const char *utf8, u32 id, u8 *out, size_t max)
 {
-	size_t n = strlen(utf8), i = 0, o = 0;
-	int ok = 1, k;
+	size_t n = strlen(utf8), i = 0, o = 0, budget, stem;
+	int ok = 1, k, e;
 	char sfx[12];
 	u8 tmp[256];
 	while (i < n) {
@@ -93,35 +105,81 @@ int afps_to_mac(const char *utf8, u32 id, u8 *out, size_t max)
 		memcpy(out, tmp, o);
 		return (int)o;
 	}
-	/* mangled: as much of the name as fits, then #ID */
+	/* mangled, as Netatalk shows such names: as much of the name as fits, "#ID", then the
+	 * extension when it fits beside at least one character of the name ("Annual report for the
+	 * year#1A2.pdf"), so that a copy on the Mac's own disk still says what it is */
 	k = hex_suffix(id, sfx);
-	if ((size_t)k > max)
+	budget = max < AFPS_NAME_MAX ? max : AFPS_NAME_MAX;
+	if ((size_t)k > budget)
 		return -1;
-	if (o > AFPS_NAME_MAX - (size_t)k)
-		o = AFPS_NAME_MAX - (size_t)k;
-	if (o + (size_t)k > max)
-		o = max - (size_t)k;
-	memcpy(out, tmp, o);
-	memcpy(out + o, sfx, (size_t)k);
-	return (int)o + k;
+	e = ext_at(tmp, o);
+	if (e >= 0 && (size_t)k + (o - (size_t)e) + 1 <= budget) {
+		size_t el = o - (size_t)e;
+		stem = (size_t)e;
+		if (stem > budget - (size_t)k - el)
+			stem = budget - (size_t)k - el;
+		memcpy(out, tmp, stem);
+		memcpy(out + stem, sfx, (size_t)k);
+		memcpy(out + stem + (size_t)k, tmp + e, el);
+		return (int)(stem + (size_t)k + el);
+	}
+	stem = o;
+	if (stem > budget - (size_t)k)
+		stem = budget - (size_t)k;
+	memcpy(out, tmp, stem);
+	memcpy(out + stem, sfx, (size_t)k);
+	return (int)stem + k;
 }
 
+/* the ID in a mangled name, "start#ID" or "start#ID.ext" (afps_to_mac); 0 if it is not one. A
+ * plain name can look like one ("Take#12.mp3"): the caller checks that the object with that ID
+ * is shown under exactly this name before it believes it (elem_name, find_again). */
 u32 afps_mangled_id(const u8 *mac, size_t n)
 {
-	size_t i = n;
+	size_t i = n, j, end;
 	u32 id = 0;
 	while (i > 0 && mac[i - 1] != '#')
 		i--;
-	if (i == 0 || i == n || n - i > 8)
+	if (i == 0 || i == n)
 		return 0;
-	for (; i < n; i++) {
-		int c = mac[i], v;
+	end = i;
+	while (end < n && mac[end] != '.')
+		end++;
+	if (end == i || end - i > 8)
+		return 0;
+	if (end < n) {                                 /* ".ext": one to five characters, no '.' */
+		if (n - end < 2 || n - end > 6)
+			return 0;
+		for (j = end + 1; j < n; j++)
+			if (mac[j] == '.')
+				return 0;
+	}
+	for (j = i; j < end; j++) {
+		int c = mac[j], v;
 		if (c >= '0' && c <= '9') v = c - '0';
 		else if (c >= 'A' && c <= 'F') v = c - 'A' + 10;
 		else return 0;
 		id = id << 4 | (u32)v;
 	}
 	return id;
+}
+
+/* a name an HFS volume takes, for a file copied from the share to the Mac's own disk (Lagoon's
+ * Download, whose Standard File dialog gets it as its default): the bridge's Mac name, Mac Roman,
+ * 31 bytes at most, ':' shown as '/', a longer or unspellable one shortened to "start#XXXX.ext"
+ * with four hex digits of the name's own hash, so that two long names that start alike stay
+ * apart. NUL-terminated in out (max >= 32); the length */
+int afps_mac_file_name(const char *utf8, char *out, size_t max)
+{
+	u8 m[AFPS_NAME_MAX + 1];
+	int l = afps_to_mac(utf8, afps_names_hash(utf8) & 0xFFFFu, m, AFPS_NAME_MAX);
+	if (l < 0 || max == 0)
+		l = 0;
+	if ((size_t)l >= max)
+		l = (int)max - 1;
+	memcpy(out, m, (size_t)l);
+	out[l] = 0;
+	return l;
 }
 
 /* ---- the ID table ----

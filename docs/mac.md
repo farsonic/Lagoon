@@ -182,7 +182,7 @@ is Apple's) has not been tried.
 |---|---|
 | `src/core/afpsrv/afps_asp.c` | the server end of ASP (Inside AppleTalk, ch. 11): GetStatus, OpenSess, Command, Write with its WriteContinue, Tickle, CloseSess, Attention; repeated exactly-once requests dropped; sessions that are silent for two minutes closed. One ATP socket is the listening socket and every session's socket. ATP itself is the transport's (`AsTransport`) |
 | `src/core/afpsrv/afps_afp.c` | the AFP 2.0/2.1 calls System 7's AppleShare client makes (Inside AppleTalk, ch. 13), on Lagoon's VFS, so every backend works: FPLogin (guest, and clear text when a user is configured), FPGetSrvrParms, FPOpenVol, FPGetVolParms, FPGetFileDirParms, FPEnumerate (a folder's listing kept for the following pages), FPCreateFile/Dir, FPDelete, FPRename, FPMoveAndRename, FPSetFileDirParms, FPOpenFork, FPRead, FPWrite, FPGetForkParms, FPSetForkParms, FPFlushFork, FPCloseFork, FPByteRangeLock (granted), FPMapID, FPGetUserInfo, FPGetSrvrMsg, the desktop calls (empty: the Finder draws generic icons), comments through the share's notes where the backend keeps them |
-| `src/core/afpsrv/afps_names.c` | Mac Roman names, 31 bytes; a name Mac Roman cannot spell, or a longer one, is shown "start#ID" as Netatalk shows it and found again by the ID. `/` in a Mac name is `:` on the server. A table gives every folder (and every file the client has seen) a fixed ID for as long as the server runs; AFP pathnames (NUL-separated, extra NULs going up) are resolved through it |
+| `src/core/afpsrv/afps_names.c` | Mac Roman names, 31 bytes; a name Mac Roman cannot spell, or a longer one, is shown "start#ID.ext" (the extension kept when it has one to five characters and fits) as Netatalk shows it, and found again by the ID only when that object is shown under exactly that name (a plain "Take#12.mp3" stays itself). `/` in a Mac name is `:` on the server. A table gives every folder (and every file the client has seen) a fixed ID for as long as the server runs; AFP pathnames (NUL-separated, extra NULs going up) are resolved through it |
 | `src/core/afpsrv/afps_adouble.c` | Finder info and resource forks in AppleDouble `._name` files beside the file, as macOS and Samba's vfs_fruit keep them. A file without one gets a type and creator from its extension (`.txt` is TEXT/ttxt). `._` files, `.DS_Store` and Netatalk's folders are never shown; dot files are invisible |
 | `src/core/afpsrv/afps_relay.c` | NBP lookup answers and the relay of the second node (below) |
 | `tests/t_afpsrv.c` | a scripted AppleShare client against the server over an in-memory ATP, on the mem backend: GetStatus parsed by Lagoon's own AFP client code, sessions, logins, listing in pages, writes through WriteContinue, reads limited by the requester's room, Finder info and resource forks in `._` files, renames and moves, deletes, NBP matching, the relay (234 checks; `make test`) |
@@ -435,6 +435,28 @@ shows one), and PiLog's kernel log from Put on Desktop to the crash with "Kernel
 lines "afpsrv: enumerate ...", "smb: ..." and "[PSMAC:EXC] ... PC ..."). Whether the Finder
 also crashes opening a large folder on the Mac's own disk with Lagoon running but nothing put
 on the desktop would tell the two causes apart.
+
+### Long file names (29 November 2026)
+
+A tester on a real SE (System 7, a Windows share) found that a file whose name is longer than 31
+characters could not be transferred: the Mac went down with an F-line error. An HFS name is 31
+bytes of Mac Roman at most. The bridge never hands the Finder more (above), but Lagoon's own
+**Download...** gave the share's name, UTF-8 and of any length, to Standard File as the default
+name of the file to save, through Riptide's Mac MUI (`MUI_AslRequest`), which passed up to 63
+bytes. Now Download gives the name the bridge would show (`afps_mac_file_name`: Mac Roman, at most
+31 bytes, a longer or unspellable one "start#XXXX.ext" with four hex digits of the name's hash),
+and Riptide's `MUI_AslRequest` cuts any default name to 31 bytes and turns ':' into '-'. The
+bridge's mangled names now keep the extension ("Interview with the band#1A3.mp3"), as Netatalk's
+do, so that a copy on the Mac's disk still says what it is, and a name that only looks mangled is
+no longer taken for another object's. Host tests: `tests/t_afpsrv.c` (the names, 31 and 32 bytes,
+extensions, look-alikes, Download's name, and a folder of long names through the server). Not
+yet tried on the Mac itself: which of the two ways the tester transferred is not known, and the
+crash has not been reproduced in the testbed.
+
+Note: Download and Upload go through Riptide's Mac MUI file calls, which were written for text
+files: `Write` turns LF into CR, `Read` CR into LF, and a new file is typed TEXT/ttxt. A binary
+file downloaded that way changes. Copy binary files through the bridge (Put on Desktop, then the
+Finder) until Download has a binary path of its own.
 
 ### Installing
 

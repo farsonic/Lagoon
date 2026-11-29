@@ -96,6 +96,10 @@ void afps_tick(AfpsServer *s);
 int  afps_sessions(const AfpsServer *s);
 /* the status block FPGetSrvrInfo / ASP GetStatus returns (for tests) */
 size_t afps_status(const AfpsServer *s, u8 *out, size_t max);
+/* a file name an HFS volume takes (Mac Roman, at most 31 bytes, NUL-terminated in out, max >= 32),
+ * as the bridge shows the server's UTF-8 name; a longer one "start#XXXX.ext" (afps_names.c). For
+ * Lagoon's Download on the Mac, whose Standard File dialog gets it as its default. The length. */
+int afps_mac_file_name(const char *utf8, char *out, size_t max);
 
 /* ---- the multinode in front of the server (afps_relay.c) ----
  * System 7's AppleShare client will not use a server on its own node (it gives up with
