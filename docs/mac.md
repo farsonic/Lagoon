@@ -168,7 +168,8 @@ share's name, and mounts it as the File Manager mounts an alias's server volume
 (`PBVolumeMount`, a guest `AFPVolMountInfo`). The status line says "Guest is on the desktop."
 The Chooser lists the share under AppleShare as well, and connecting there (as Guest) mounts it
 the usual way. Put Away (Command-Y) takes the volume off the desktop; Lagoon goes on offering
-the share until it quits or another share is put on the desktop (one at a time). Quitting
+the share until it quits. Since 29 November 2026 the server is "Lagoon" and every share put on
+the desktop is a volume of it, several at once (below, "Several shares"). Quitting
 Lagoon tells the client the server is going down; AppleShare then says "The file server has
 closed down". AppleTalk must be active (Chooser) on Lagoon EtherTalk; LocalTalk (whose 'atlk'
 is Apple's) has not been tried.
@@ -301,7 +302,8 @@ Not working or not known yet:
   window. So Lagoon EtherTalk fell back to the WiFi card as expected, and AppleTalk between the
   Mac and the bridge's node worked over it. Not yet tried there: logging in with a password,
   copying large files, speed.
-- Known limits: one share at a time; the Finder writes Finder info for items it shows, so
+- Known limits: up to eight shares at once (one server, a volume each; until 29 November 2026 one
+  share at a time); the Finder writes Finder info for items it shows, so
   browsing leaves `._` files beside them on the share (as a Mac running macOS does); volumes
   larger than 2 GB show as 2 GB (AFP 2.x counts in 32 bits); the desktop database is empty
   (generic icons for documents of applications the Mac does not have); the volume's dates and
@@ -453,10 +455,71 @@ extensions, look-alikes, Download's name, and a folder of long names through the
 yet tried on the Mac itself: which of the two ways the tester transferred is not known, and the
 crash has not been reproduced in the testbed.
 
-Note: Download and Upload go through Riptide's Mac MUI file calls, which were written for text
-files: `Write` turns LF into CR, `Read` CR into LF, and a new file is typed TEXT/ttxt. A binary
-file downloaded that way changes. Copy binary files through the bridge (Put on Desktop, then the
-Finder) until Download has a binary path of its own.
+Download and Upload went through Riptide's Mac MUI file calls, which were written for text files
+(`Write` turned LF into CR, `Read` CR into LF, a new file was typed TEXT/ttxt), so a binary file
+copied that way changed. Fixed on 29 November 2026 (below).
+
+### Several shares, read-only shares, copying from a Windows share (29 November 2026)
+
+The owner's SE (System 7.1, the Pi's WiFi as the only card, shares on a Windows PC) found three
+things once AppleTalk ran over Lagoon EtherTalk:
+
+- **A second Put on Desktop closed the first share.** The server was named after its one share and
+  had one volume; Put on Desktop for another share stopped it and started a new one, and the
+  Finder said "Video: The file server has closed down", its icon left behind ("not enough access
+  privileges" when opened). Now there is one server, **Lagoon**, and each share put on the desktop
+  is a volume of its own (`afps_add_volume`: its own connection, ID table and listing window, AFP
+  volume IDs 1 to 8; calls find their volume by the volume ID, the desktop reference, which is the
+  same number, or the fork). FPGetSrvrParms lists them all, so the Chooser shows Lagoon with every
+  share as a volume. A share that is on the desktop already is only mounted again. The volumes go
+  when Lagoon quits.
+- **Copying from the share to the Mac failed** with "You cannot copy "1942.zip" onto the folder
+  "Desktop Folder", because you do not have enough access privileges", to the desktop and into a
+  disk window alike, while New Folder on that disk worked. The Finder reports a source the server
+  refuses as a lack of privileges on the destination. Two things on the server's side could refuse
+  a Windows share's file, and both are fixed:
+  1. FPOpenFork for a file's resource fork answered kFPAccessDenied when its `._` file had Finder
+     info but no resource fork entry, or was not AppleDouble (`afps_ad_open`'s LN_EPROTO). Opened
+     for reading, such a file, or one the share will not open, now gives an empty resource fork;
+     only a lost connection or no memory fails.
+  2. A share the server will not let us write was offered as a writable volume: Lagoon's SMB
+     connection knows it (the tree's maximal access has no write; a Windows share whose
+     permission is "Everyone: Read", Samba's `read only = yes`), but the bridge took read-only
+     from lagoon.conf only. Such a share is now a read-only volume (VolAttr ReadOnly, access
+     rights 0x83030303), so the Finder sees a locked disk and does not try to write there.
+- **Download and Upload copy byte for byte** (riptide's `mm_open_binary`): no CR/LF exchange, and
+  a downloaded file gets a type and creator from its extension from the bridge's own table
+  (`afps_type_creator`: .zip ZIP /SITx, .mp3 MPG3/TVOD, .txt TEXT/ttxt ...; unknown ones BINA/????).
+
+**In Aurora68's testbed** (29 November 2026: the 0.19 kernel, the solo board, System 7.1, Riptide,
+Lagoon EtherTalk with `mac.xpram=e0:098100a8 mac.appletalk=1`, Lagoon's private Samba through pinet
+with a writable guest share and a read-only one, `read only = yes`, as a Windows share with "Everyone:
+Read"):
+- the read-only share and the writable one on the desktop together (`afpsrv: volume 1 "RO" offered,
+  read-only`, `volume 2 "Guest" offered`, PBVolumeMount 0 for both), no "server has closed down";
+  the read-only one shows the Finder's lock in its window;
+- 1942.zip (70,000 random bytes) dragged from the read-only share to the desktop ("Items from locked
+  disks cannot be moved to the desktop... copy to the startup disk?", OK) and random.zip from the
+  writable one into a folder on the Mac's disk: both copies byte for byte the server's (`cmp` of the
+  disk image's files), typed ZIP /SITx;
+- the same drag from the read-only share with the Lagoon before these changes (371ee09) also worked:
+  Samba's read-only share does not reproduce the owner's failure, so which of the two causes above
+  the owner's Windows share met is not proved. Lagoon now says every refused fork open and failed
+  read in the log whatever its level (`afpsrv: ...'s data fork not opened for reading: ...`), and
+  the build for the owner sends its log to Aurora68's (`AURORA68=1`): the next refusal names itself.
+
+**Known, not fixed (also with the Lagoon before these changes):** Shut Down, or quitting Lagoon,
+while a share is on the desktop hangs the Mac in an empty alert (the AppleShare client's "The file
+server has closed down", drawn without its text; the pointer stops). On 18 November quitting Lagoon
+with a volume mounted ended cleanly, so something since (the kernel or Lagoon) changed it. Put the
+shares away first (drag them to the Trash): then Lagoon quits and the Mac shuts down cleanly (tested).
+
+Host tests (`tests/t_afpsrv.c`, 1,322 checks): two volumes on one server, the volume list,
+opening each by name with its ID and attributes, forks on both at once, the read-only volume's
+access rights and its locked writes, the desktop reference, one volume removed while the other's
+fork stays open, a slot used again; a `._` file with Finder info only and one that is not
+AppleDouble, read as empty resource forks.
+
 
 ### Installing
 

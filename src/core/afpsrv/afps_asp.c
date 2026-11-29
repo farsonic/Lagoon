@@ -274,6 +274,12 @@ static void command(AfpsServer *s, AfpsSess *se, const AsReq *q, const u8 *cmd, 
 	s32 e = afps_afp_call(s, se, cmd, n, wdata, wlen, s->scratch, LN_MIN(room(q), (size_t)AS_QUANTUM), &rlen);
 	LN_LOG(2, "afpsrv: call %u: result %ld, %lu bytes, %lu ms", n ? cmd[0] : 0, (long)e, (unsigned long)rlen,
 	       (unsigned long)(ln_ms() - t0));
+	/* a refusal other than the everyday ones (end of file, not found, an empty desktop
+	 * database) is said whatever the log level: the Finder shows them as other things */
+	if (e != kFPNoErr && e != kFPEOFErr && e != kFPObjectNotFound && e != kFPItemNotFound &&
+	    e != kFPObjectExists && e != kFPDirNotEmpty)
+		LN_LOG(0, "afpsrv: call %u on volume %u refused: AFP %ld", n ? cmd[0] : 0,
+		       n >= 4 ? (unsigned)ln_be16(cmd + 2) : 0, (long)e);
 	reply(s, q, e, s->scratch, rlen);
 }
 

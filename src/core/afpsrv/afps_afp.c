@@ -1112,6 +1112,10 @@ static s32 do_openfork(AfpsServer *s, AfpsSess *se, Rd *r, AfpBuf *b, int rsrc)
 	} else
 		RETRY(s, rc, s->v->ops->open(s->v->fs, path, wr ? LN_O_READ | LN_O_WRITE : LN_O_READ, &f->f));
 	if (rc != LN_OK) {
+		/* said whatever the log level: what the Finder reports as a lack of privileges or a
+		 * damaged file comes from here, and the share's own error says why */
+		LN_LOG(0, "afpsrv: %s's %s fork not opened for %s: %s (AFP %ld)", path, rsrc ? "resource" : "data",
+		       wr ? "writing" : "reading", ln_strerror(rc), (long)fperr(rc));
 		memset(f, 0, sizeof *f);
 		return fperr(rc);
 	}
@@ -1160,8 +1164,14 @@ static s32 do_read(AfpsServer *s, AfpsSess *se, Rd *r, AfpBuf *b, size_t rmax)
 			got = s->v->ops->read(f->f, (u64)f->ad.rsrc_off + off, b->p + b->len, (long)k);
 	} else if (cnt)
 		got = s->v->ops->read(f->f, off, b->p + b->len, (long)cnt);
-	if (got < 0)
+	if (got < 0) {
+		char path[AFPS_PATH_MAX];
+		if (fork_path(s, f, path, sizeof path) != LN_OK)
+			ln_strlcpy(path, "?", sizeof path);
+		LN_LOG(0, "afpsrv: reading %s's %s fork at %lu failed: %s (AFP %ld)", path, f->rsrc ? "resource" : "data",
+		       (unsigned long)off, ln_strerror((int)got), (long)fperr((int)got));
 		return fperr((int)got);
+	}
 	if (mask) {                                  /* newline mode: up to the first match */
 		long i;
 		for (i = 0; i < got; i++)
