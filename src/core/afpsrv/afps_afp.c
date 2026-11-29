@@ -428,6 +428,7 @@ static void fork_close(AfpsServer *s, AfpsFork *f)
 		s->v->ops->flush(f->f);
 		s->v->ops->close(f->f);
 	}
+	ln_free(f->rc);
 	afps_names_pin(&s->v->names, f->node, -1);
 	memset(f, 0, sizeof *f);
 	s->v = was;
@@ -1162,6 +1163,35 @@ static s32 do_read(AfpsServer *s, AfpsSess *se, Rd *r, AfpBuf *b, size_t rmax)
 			k = len - off;
 		if (f->f && k)
 			got = s->v->ops->read(f->f, (u64)f->ad.rsrc_off + off, b->p + b->len, (long)k);
+	} else if (cnt && !f->write) {
+		/* read-ahead (AFPS_RCACHE): served from the piece in memory, else that piece fetched first */
+		int inside = f->rc && off >= f->rc_off && off < f->rc_off + f->rc_len;
+		if (!inside) {
+			if (!f->rc)
+				f->rc = ln_alloc(AFPS_RCACHE);
+			if (f->rc) {
+				long n = s->v->ops->read(f->f, off, f->rc, (long)AFPS_RCACHE);
+				f->rc_off = off;
+				f->rc_len = n > 0 ? (u32)n : 0;
+				if (n < 0)
+					got = n;
+				inside = f->rc_len > 0;
+			}
+		}
+		if (got >= 0 && inside) {
+			u32 k = f->rc_off + f->rc_len - off;
+			if (k > cnt)
+				k = cnt;
+			memcpy(b->p + b->len, f->rc + (off - f->rc_off), k);
+			got = (long)k;
+			if (k < cnt && f->rc_len == AFPS_RCACHE) {    /* the rest, past the piece: from the share */
+				long more = s->v->ops->read(f->f, (u64)off + k, b->p + b->len + k, (long)(cnt - k));
+				if (more > 0)
+					got += more;
+			}
+		} else if (got >= 0 && !f->rc)
+			got = s->v->ops->read(f->f, off, b->p + b->len, (long)cnt);   /* no memory for the piece */
+		/* else: the share gave nothing there, the end of the file (got 0) */
 	} else if (cnt)
 		got = s->v->ops->read(f->f, off, b->p + b->len, (long)cnt);
 	if (got < 0) {
@@ -1206,6 +1236,12 @@ static s32 do_write(AfpsServer *s, AfpsSess *se, Rd *r, AfpBuf *b, const u8 *dat
 	if (cnt > dlen)
 		cnt = (u32)dlen;
 	changed(s);
+	{                                            /* another fork's read-ahead of this file no longer holds */
+		int i;
+		for (i = 0; i < AFPS_MAXFORK; i++)
+			if (s->fork[i].used && s->fork[i].node == f->node && s->vol[s->fork[i].vol] == s->v)
+				s->fork[i].rc_len = 0;
+	}
 	if (f->rsrc) {
 		w = s->v->ops->write(f->f, (u64)f->ad.rsrc_off + (u32)off, data, (long)cnt);
 		if (w > 0 && (u32)off + (u32)w > f->ad.rsrc_len && afps_ad_set_rlen(s->v->ops, f->f, &f->ad, (u32)off + (u32)w) != LN_OK)

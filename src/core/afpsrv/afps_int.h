@@ -166,7 +166,16 @@ typedef struct AfpsFork {
 	u32     node;
 	LnFile *f;
 	AfpsAd  ad;              /* resource fork: where it is in the "._" file */
+	u8     *rc;              /* a data fork's read-ahead: AFPS_RCACHE bytes from rc_off, rc_len of them
+	                            valid (NULL until the first read; dropped by a write) */
+	u32     rc_off, rc_len;
 } AfpsFork;
+/* The AppleShare client reads a file 4,608 bytes at a time (an ASP response's eight packets),
+ * each read one round trip to the share. A data fork read sequentially is fetched from the share
+ * in pieces of this size and the following reads served from them (29 November 2026: a large
+ * file from a Windows share over the Pi's WiFi took thousands of SMB reads, the Finder's copy
+ * looked hung) */
+#define AFPS_RCACHE 32768u
 
 /* an SPWrite waiting for its WriteContinue's answer */
 typedef struct AfpsWrite {

@@ -27,6 +27,9 @@ int  lm_bridge_reserve(void);                  /* at launch: the server's block,
 int  lm_bridge_start(const char *url, const LnCreds *cr, const char *name);
 /* LMB_*; with LMB_FAILED, *err is the Lagoon error or *oserr the AppleTalk one */
 int  lm_bridge_state(int *err, int *oserr);
+/* sys_mac.c: Lagoon's log ring into ENVARC:Lagoon/lagoon.log (the Preferences folder's Lagoon
+ * folder), at most every two seconds unless force; the application only */
+void lm_log_flush(int force);
 /* the application's wait (mac_main.c): a tick to other programs */
 void lm_yield(void *arg);
 /* One server, "Lagoon", offers every share put on the desktop as a volume of its own. While it

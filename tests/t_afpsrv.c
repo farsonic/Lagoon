@@ -644,6 +644,58 @@ static void multi_volume(void)
 	o2->unmount(f2);
 }
 
+/* ---- a data fork's read-ahead (AFPS_RCACHE): the AppleShare client's 4,608-byte reads served
+ * from 32 KB pieces of the file, whatever the order, and a write elsewhere seen at once ---- */
+static void read_ahead(void)
+{
+	const LnOps *o;
+	LnFs *fsx;
+	LnFile *lf;
+	static u8 data[100000], got[100000];
+	u16 r1, r2;
+	u32 off;
+	int i, asked, ok = 1;
+	for (i = 0; i < (int)sizeof data; i++)
+		data[i] = (u8)(i * 7 + (i >> 9));
+	CHECK_INT(ln_vfs_mount_url("mem://t/ra", NULL, &o, &fsx), LN_OK);
+	CHECK_INT(o->open(fsx, "big.bin", LN_O_WRITE | LN_O_CREATE, &lf), LN_OK);
+	CHECK_INT((int)o->write(lf, 0, data, sizeof data), (int)sizeof data);
+	o->close(lf);
+	if (!guest_server(o, fsx))
+		return;
+	CHECK_INT(openfork(AFPS_ROOT, "big.bin", 0, AFP_ACC_READ | 0x20, &r1), kFPNoErr);
+	/* forwards, as the Finder copies: 4,608 at a time, every byte right, the last read short */
+	for (off = 0; off < sizeof data; off += 4608) {
+		s32 e = rd(r1, off, 4608);
+		u32 want = sizeof data - off < 4608 ? (u32)(sizeof data - off) : 4608;
+		if ((e != kFPNoErr && e != kFPEOFErr) || rsp.len != want) { ok = 0; break; }
+		memcpy(got + off, rsp.data, rsp.len);
+	}
+	CHECK(ok);
+	CHECK(!memcmp(got, data, sizeof data));
+	/* backwards and across a piece's end */
+	CHECK_INT(rd(r1, 32768 - 100, 300), kFPNoErr);
+	CHECK_INT(rsp.len, 300);
+	CHECK(!memcmp(rsp.data, data + 32768 - 100, 300));
+	CHECK_INT(rd(r1, 5, 10), kFPNoErr);
+	CHECK(!memcmp(rsp.data, data + 5, 10));
+	CHECK_INT(rd(r1, sizeof data - 10, 100), kFPEOFErr);
+	CHECK_INT(rsp.len, 10);
+	CHECK_INT(rd(r1, sizeof data, 100), kFPEOFErr);
+	CHECK_INT(rsp.len, 0);
+	/* a write through another fork of the file: the reading fork sees it at once */
+	CHECK_INT(rd(r1, 1000, 8), kFPNoErr);                 /* in the piece now */
+	CHECK_INT(openfork(AFPS_ROOT, "big.bin", 0, AFP_ACC_READ | AFP_ACC_WRITE, &r2), kFPNoErr);
+	CHECK_INT(wr(r2, 1000, "CHANGED!", 8, &asked), kFPNoErr);
+	CHECK_INT(rd(r1, 1000, 8), kFPNoErr);
+	CHECK(!memcmp(rsp.data, "CHANGED!", 8));
+	CHECK_INT(closefork(r2), kFPNoErr);
+	CHECK_INT(closefork(r1), kFPNoErr);
+	afps_free(srv);
+	srv = NULL;
+	o->unmount(fsx);
+}
+
 int main(void)
 {
 	const LnOps *ops;
@@ -1374,6 +1426,7 @@ int main(void)
 
 	big_folders(ops, fs);
 	multi_volume();
+	read_ahead();
 
 	ops->unmount(fs);
 	T_DONE("t_afpsrv");

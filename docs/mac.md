@@ -508,6 +508,26 @@ Read"):
   read in the log whatever its level (`afpsrv: ...'s data fork not opened for reading: ...`), and
   the build for the owner sends its log to Aurora68's (`AURORA68=1`): the next refusal names itself.
 
+**Two shares, a copy that looked hung (29 November 2026, the owner's second report).** With two
+shares on the desktop the owner's Mac "locked up" during a copy: clicks did nothing, the pointer
+moved. Aurora68's log showed the Finder (`'drag'` in D4) in synchronous `_Read` calls of 4,608 bytes
+and `_GetEOF` on a file of a bridge volume, ioResult still 1 at one heartbeat, a different call at the
+next, then another file: a copy going on, very slowly, not a deadlock. Each AFP read was one SMB read
+of 4,608 bytes, one round trip to the PC over the Pi's WiFi; a large file (the Video share) takes
+thousands. Now a data fork opened for reading is fetched in pieces of 32 KB (`AFPS_RCACHE`) and the
+following reads are served from memory; a write to the file through any fork drops the piece. In the
+testbed a 300 KB copy from a share made 67 AFP reads, about one in seven going to the share (54 to
+78 ms), the rest answered in 0 to 1 ms. Two shares on one server, copies from each to the Mac and
+from one volume onto the other (big.bin, 300 KB, byte for byte) all worked there; nothing in the
+two-volume path was found to stall. Host test: `read_ahead()` in `tests/t_afpsrv.c` (forwards in
+4,608-byte reads, backwards, across a piece's end, at the end, a write through another fork seen at
+once).
+
+**Lagoon's own log.** Every log line now goes into a 32 KB ring that Lagoon writes to `lagoon.log` in
+the Lagoon folder of the Preferences folder every two seconds and when it quits (`sys_mac.c`,
+`lm_log_flush`); only lines of level 0 and 1 go to the Pi kernel's log, marked `LAGOON` (its heartbeat
+had pushed the per-call lines out before anyone saw them). The build for testers is `AURORA68=1`.
+
 **Known, not fixed (also with the Lagoon before these changes):** Shut Down, or quitting Lagoon,
 while a share is on the desktop hangs the Mac in an empty alert (the AppleShare client's "The file
 server has closed down", drawn without its text; the pointer stops). On 18 November quitting Lagoon

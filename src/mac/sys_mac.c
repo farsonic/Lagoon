@@ -14,6 +14,7 @@
 #include <stdarg.h>
 #include "../core/ln_sys.h"
 #include "../core/ln_hash.h"
+#include "amiga_os.h"
 #include "bridge/lm_bridge.h"
 
 /* riptide src/mac/mui/mm_os.c and src/mac/app (C linkage, GCC's convention) */
@@ -142,15 +143,60 @@ int ln_break(void)
 
 int ln_vsnprintf(char *buf, size_t n, const char *fmt, va_list ap);
 
+/* Lagoon's own log (29 November 2026): every line, from the application or the bridge's thread,
+ * goes into a ring here (memory only: the thread may not call the File Manager), and the
+ * application writes the ring to "lagoon.log" in the Lagoon folder of the Preferences folder every
+ * few seconds and when it quits (lm_log_flush). The Pi kernel's log gets only the lines of level
+ * 0 and 1, marked LAGOON: its heartbeat pushed the per-call lines out of it before anyone saw them. */
+#define LOG_RING 32768
+static char log_ring[LOG_RING];
+static volatile unsigned long log_head;          /* bytes written in all; the ring holds the last LOG_RING */
+static volatile int log_dirty;
+
 void ln_log(int level, const char *fmt, ...)
 {
 	char b[512];
+	int n, i;
 	va_list ap;
 	va_start(ap, fmt);
-	ln_vsnprintf(b, sizeof(b), fmt, ap);
+	n = ln_snprintf(b, 24, "%lu.%02lu ", LM_TICKS / 60, (LM_TICKS % 60) * 100 / 60);
+	if (n < 0 || n > 23)
+		n = 0;
+	ln_vsnprintf(b + n, sizeof(b) - (size_t)n - 1, fmt, ap);
 	va_end(ap);
-	(void)level;
-	mm_log("%s", b);
+	for (i = 0; b[i]; i++)
+		log_ring[(log_head + (unsigned long)i) % LOG_RING] = b[i];
+	log_ring[(log_head + (unsigned long)i) % LOG_RING] = '\n';
+	log_head += (unsigned long)i + 1;
+	log_dirty = 1;
+	if (level <= 1)
+		mm_log("LAGOON %s", b + n);
+}
+
+/* the application, never the thread: the ring into the Lagoon folder's lagoon.log, at most every
+ * two seconds unless forced (quitting) */
+void lm_log_flush(int force)
+{
+	static unsigned long last;
+	unsigned long head = log_head, start, len, k;
+	BPTR f;
+	if (lmb_in_thread || !log_dirty || (!force && LM_TICKS - last < 120))
+		return;
+	last = LM_TICKS;
+	log_dirty = 0;
+	len = head < LOG_RING ? head : LOG_RING;
+	start = head - len;
+	f = Open((CONST_STRPTR)"ENVARC:Lagoon/lagoon.log", MODE_NEWFILE);
+	if (!f)
+		return;
+	for (k = 0; k < len;) {                      /* in two pieces at most: the ring wraps once */
+		unsigned long at = (start + k) % LOG_RING, piece = LOG_RING - at;
+		if (piece > len - k)
+			piece = len - k;
+		Write(f, log_ring + at, (LONG)piece);
+		k += piece;
+	}
+	Close(f);
 }
 
 /* the Macintosh Name of Sharing Setup ('STR ' -16413 in the System file); "Macintosh" without */

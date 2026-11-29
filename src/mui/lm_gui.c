@@ -1033,6 +1033,9 @@ int lm_gui_run(void)
 	mui_set(wmain, MUIA_Window_Open, TRUE);
 	for (;;) {
 		LONG id = (LONG)mui_do(app, MUIM_Application_NewInput, (ULONG)&sigs);
+#ifdef LM_BRIDGE
+		lm_log_flush(0);                         /* Lagoon's log into the Lagoon folder (sys_mac.c) */
+#endif
 		if (id == MUIV_Application_ReturnID_Quit || id == ID_QUIT)
 			break;
 		if (id)
@@ -1044,6 +1047,7 @@ int lm_gui_run(void)
 		fops->unmount(ffs);
 #ifdef LM_BRIDGE
 	lm_bridge_stop();                            /* the AppleShare volume goes with Lagoon */
+	lm_log_flush(1);
 #endif
 	if (conf_dirty)
 		conf_save();
