@@ -579,6 +579,43 @@ static void multi_volume(void)
 	CHECK_INT(call(b), kFPNoErr);
 	CHECK_INT(ln_be16(rsp.data), 2);
 
+	/* the Finder copying a file whose "._" file has Finder info and no resource fork entry (or is
+	 * not AppleDouble at all): its resource fork reads as empty, not "access denied" (the owner's
+	 * "not enough access privileges" copying from a share, 29 November 2026) */
+	{
+		u8 h[26 + 12 + 32];
+		LnFile *af;
+		u16 rref;
+		memset(h, 0, sizeof h);
+		ln_put_be32(h, 0x00051607u);
+		ln_put_be32(h + 4, 0x00020000u);
+		ln_put_be16(h + 24, 1);
+		ln_put_be32(h + 26, 9);                  /* Finder info only */
+		ln_put_be32(h + 30, 38);
+		ln_put_be32(h + 34, 32);
+		memcpy(h + 38, "ZIP SITx", 8);
+		CHECK_INT(o1->open(f1, "._MixedCase.TXT", LN_O_WRITE | LN_O_CREATE, &af), LN_OK);
+		CHECK_INT((int)o1->write(af, 0, h, sizeof h), (int)sizeof h);
+		o1->close(af);
+		CHECK_INT(openfork(AFPS_ROOT, "MixedCase.TXT", 1, AFP_ACC_READ | 0x20, &rref), kFPNoErr);
+		CHECK_INT(ln_be32(rsp.data + 8), 0);     /* the resource fork's length */
+		CHECK_INT(rd(rref, 0, 100), kFPEOFErr);
+		CHECK_INT(rsp.len, 0);
+		CHECK_INT(closefork(rref), kFPNoErr);
+		CHECK_INT(o1->open(f1, "._ReadMe.txt", LN_O_WRITE | LN_O_CREATE, &af), LN_OK);
+		CHECK_INT((int)o1->write(af, 0, "not AppleDouble at all", 22), 22);
+		o1->close(af);
+		CHECK_INT(openfork(AFPS_ROOT, "ReadMe.txt", 1, AFP_ACC_READ, &rref), kFPNoErr);
+		CHECK_INT(rd(rref, 0, 100), kFPEOFErr);
+		CHECK_INT(rsp.len, 0);
+		CHECK_INT(closefork(rref), kFPNoErr);
+		/* the data fork beside it reads as ever */
+		CHECK_INT(openfork(AFPS_ROOT, "ReadMe.txt", 0, AFP_ACC_READ | 0x20, &rref), kFPNoErr);
+		CHECK_INT(rd(rref, 0, 100), kFPEOFErr);
+		CHECK_INT(rsp.len, 35);
+		CHECK_INT(closefork(rref), kFPNoErr);
+	}
+
 	/* one volume goes (the share put away by Lagoon): the other still works, its fork too */
 	CHECK_INT(afps_remove_volume(srv, 1), LN_OK);
 	CHECK_INT(afps_remove_volume(srv, 1), LN_ENOENT);

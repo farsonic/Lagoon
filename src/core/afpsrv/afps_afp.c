@@ -1096,9 +1096,18 @@ static s32 do_openfork(AfpsServer *s, AfpsSess *se, Rd *r, AfpBuf *b, int rsrc)
 		RETRY(s, rc, afps_ad_open(s->v->ops, s->v->fs, path, wr, wr, &f->f, &f->ad));
 		if (wr)
 			ad_mark(s, pa.name);
-		if (rc == LN_ENOENT && !wr)
-			rc = LN_OK;                          /* no "._" file: an empty resource fork */
-		else if (rc == LN_EPROTO)
+		if (!wr && rc != LN_OK && rc != LN_ECONNRESET && rc != LN_ENOMEM) {
+			/* reading: no "._" file, one with Finder info only (no resource fork entry), one that
+			 * is not AppleDouble, or one the share will not open: an empty resource fork. Until
+			 * 29 November 2026 the second and third were "access denied", which stopped the
+			 * Finder's copy of such a file from the share ("You cannot copy ... because you do
+			 * not have enough access privileges") */
+			if (rc != LN_ENOENT)
+				LN_LOG(1, "afpsrv: %s: the resource fork's \"._\" file is not usable (%s): read as empty", path, ln_strerror(rc));
+			f->f = NULL;
+			memset(&f->ad, 0, sizeof f->ad);
+			rc = LN_OK;
+		} else if (rc == LN_EPROTO)
 			rc = LN_EACCES;
 	} else
 		RETRY(s, rc, s->v->ops->open(s->v->fs, path, wr ? LN_O_READ | LN_O_WRITE : LN_O_READ, &f->f));
