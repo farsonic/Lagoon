@@ -98,6 +98,12 @@ make amiga               # vbcc + NDK 3.2: build/amiga/
 make package             # build/lagoon-0.1.lha (+ .adf), see docs/install.md
 ```
 
+## On the Apple Lisa
+
+Lagoon also runs on the Apple Lisa that Aurora68 emulates on a Raspberry Pi: the protocols on the
+Lisa's network card (Riptide on the Pi's ARM), a small Lisa Pascal tool on the Lisa.
+[docs/lisa.md](docs/lisa.md).
+
 ## Licence
 
 GPL-2.0-only. Credits: [docs/CREDITS.md](docs/CREDITS.md).
