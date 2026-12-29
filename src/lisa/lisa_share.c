@@ -937,6 +937,14 @@ static void put_ask(u16 answer, s32 size, const u8 *d, u32 n)
 static void handle(u16 kind, u16 seq, s32 arg, u8 *data, u32 len)
 {
 	switch (kind) {
+	case LISACARD_FILES_GONE:
+		/* 28 December 2026: the program that had the service has gone (lisacard.h): its server is forgotten and
+		   the next program starts at the servers */
+		con_break_clear();
+		forget_server();
+		S.level = LF_LEVEL_SERVERS;
+		say(LF_SAY_DONE, seq, 0, NULL, 0);
+		break;
 	case LF_ASK_HELLO:
 		if (S.level == LF_LEVEL_SERVERS)
 			show_servers(seq);

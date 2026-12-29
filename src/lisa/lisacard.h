@@ -109,6 +109,10 @@ _Static_assert(sizeof(struct lisacard_block) == LISACARD_BYTES, "struct lisacard
 #define LISACARD_VERSION_FILES 2u
 #define LISACARD_FILES_MAGIC   0x4C46494Cu  /* 'LFIL' */
 #define LISACARD_FILES_DATA    4096u        /* bytes in each mailbox */
+/* 28 December 2026: an ask only the host puts in, when the file service is carried by LisaTCP (Riptide's
+   docs/LISATCP.md, section 16) and the program that had it has gone: the service stops what it was doing, forgets
+   its server and answers with any say. The next program to ask starts afresh. */
+#define LISACARD_FILES_GONE    0xFFFFu
 
 struct lisacard_files {
     uint32_t magic;             /* tool: LISACARD_FILES_MAGIC */
@@ -128,6 +132,41 @@ struct lisacard_files {
 #define LISACARD_EXT_BYTES     8220u
 #define LISACARD_FILES_BYTES   (LISACARD_BYTES + LISACARD_EXT_BYTES)    /* 15,484 */
 _Static_assert(sizeof(struct lisacard_files) == LISACARD_EXT_BYTES, "struct lisacard_files is 8220 bytes");
+
+/* LisaTCP (15 December 2026): the standard way for Lisa programs to use TCP/IP, whatever card carries it
+   (Riptide's docs/LISATCP.md). A tool reaches the card's LisaTCP provider the way Lagoon's tool reaches the
+   file service (and the host's own card, below, does the same): it sets version to LISACARD_VERSION_LTCP,
+   gives arg[1] LISACARD_FILES_BYTES, and the extension holds one exchange. The tool writes a request into
+   exch and adds one to req_seq; the card answers into exch in that turn and sets ans_seq to req_seq. The
+   extension keeps the file service's size, so hosts and ports need nothing new. */
+#define LISACARD_VERSION_LTCP 3u
+#define LISACARD_LTCP_MAGIC   0x4C544358u  /* 'LTCX' */
+#define LISACARD_LTCP_EXCH    (64u + 4096u)  /* LisaTCP's header and its largest data area */
+
+struct lisacard_ltcp {
+    uint32_t magic;             /* tool: LISACARD_LTCP_MAGIC */
+    uint16_t req_seq;           /* tool: one more for each new request */
+    uint16_t ans_seq;           /* card: req_seq once it is answered */
+    uint32_t spare;             /* 0 */
+    uint8_t  exch[LISACARD_LTCP_EXCH];
+    uint8_t  pad[LISACARD_EXT_BYTES - 12u - LISACARD_LTCP_EXCH];
+};
+_Static_assert(sizeof(struct lisacard_ltcp) == LISACARD_EXT_BYTES, "struct lisacard_ltcp fills the extension");
+
+/* Later on 15 December 2026: the host's own card, LisaTCP's T1 (lisa_board.h, LISA_CALL_LTCP). The owner asked
+   for "the card program kept by the kernel and run on its own, and an exchange call for any number of Lisa
+   programs". The host keeps a block of LISACARD_SERVICE_BYTES after the Lisa's RAM, where no Lisa program can
+   reach it, and runs the card's program on it as a version-3 tool would: LOAD from LISACARD_ROM, CALL with
+   arg[0] = LISACARD_SERVICE and arg[1] = LISACARD_FILES_BYTES, and a RESUME for every later turn. To the card
+   it is a tool's block at an address like any other; the host maps that address to its hidden block while it
+   runs the card's turns, and only then. Each LisaTCP exchange a Lisa program makes is copied into exch, the
+   card answers it in the next turn, and the answer is copied back. Between exchanges the host runs a turn every
+   few milliseconds (at once while the card or the network has more to do), so connections go on while no Lisa
+   program is asking. A tool that loads the card itself (the terminal, Lagoon's) takes the card back: the host's
+   copy is stopped first, and LisaTCP's clients find their sockets gone. */
+#define LISACARD_SERVICE       0xA6800000u  /* the host's own block, as the card is given it */
+#define LISACARD_SERVICE_BYTES 16384u       /* the room kept for it after the Lisa's RAM */
+_Static_assert(LISACARD_SERVICE_BYTES >= LISACARD_FILES_BYTES, "the host's block holds a version-3 block");
 
 /* The card as a process (lisarun --card COMMAND; a PC has no ARM). The block's bytes travel in the terminal's
    place: lisarun writes LISACARD_FILES_BYTES to the process's standard input at the start of a turn (a version-1

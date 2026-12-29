@@ -397,6 +397,20 @@ int main(void)
 	step(LF_ASK_CONNECT, 0, d, n);
 	CHECK_INT(last.kind, LF_SAY_FAILED);
 
+	/* 28 December 2026: the program that had the service has gone (LISACARD_FILES_GONE, carried by Riptide's
+	   LisaTCP provider): connected again first, then forgotten, answered with DONE */
+	n = lstr(d, 0, "mem://nas/docs");
+	n = lstr(d, n, "");
+	n = lstr(d, n, "");
+	step(LF_ASK_CONNECT, 0, d, n);
+	view(&level, title);
+	CHECK_INT(level, LF_LEVEL_FOLDER);
+	step(LISACARD_FILES_GONE, 0, NULL, 0);
+	CHECK_INT(last.kind, LF_SAY_DONE);
+	CHECK_INT(S.level, LF_LEVEL_SERVERS);
+	CHECK(S.fs == NULL);
+	CHECK(S.server_name[0] == 0);
+
 	/* Disconnect: back to the servers */
 	step(LF_ASK_CLOSE, 0, NULL, 0);
 	view(&level, title);
